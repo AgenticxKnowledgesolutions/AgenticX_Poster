@@ -2,11 +2,63 @@ from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.core.files.storage import default_storage
+from django.conf import settings
+from django.db import connection
 import json
 import os
 from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont
 from .models import StudentPlacement
+
+def _safe_int(value, default=0):
+    try:
+        return int(value) if value not in (None, '') else default
+    except (TypeError, ValueError):
+        return default
+
+def _sync_cloud_photo_url(student):
+    if not student.photo:
+        return
+    url = student.photo.url
+    if url.startswith('http://res.cloudinary.com/'):
+        url = url.replace('http://res.cloudinary.com/', 'https://res.cloudinary.com/', 1)
+    if url.startswith(('http://', 'https://')):
+        student.photo_url = url
+        student.save(update_fields=['photo_url'])
+    else:
+        # Clear any stale external URL so local/new photo serves cleanly
+        student.photo_url = None
+        student.save(update_fields=['photo_url'])
+
+def api_health(request):
+    db_engine = connection.settings_dict.get('ENGINE', '')
+    storage_backend = settings.STORAGES.get('default', {}).get('BACKEND', '')
+    is_persistent_db = 'sqlite' not in db_engine.lower()
+    is_cloudinary_active = bool(getattr(settings, 'CLOUDINARY_ACTIVE', False))
+
+    student_count = None
+    draft_count = None
+    db_error = None
+    try:
+        student_count = StudentPlacement.objects.count()
+        draft_count = StudentPlacement.objects.filter(is_draft=True).count()
+    except Exception as exc:
+        db_error = f'{type(exc).__name__}: {exc}'
+
+    return JsonResponse({
+        'status': 'ok' if db_error is None else 'error',
+        'db_engine': db_engine,
+        'is_persistent_db': is_persistent_db,
+        'database_url_present': bool(os.environ.get('DATABASE_URL', '').strip()),
+        'database_url_warning': getattr(settings, 'DATABASE_URL_WARNING', None),
+        'db_error': db_error,
+        'storage_backend': storage_backend,
+        'is_cloudinary_active': is_cloudinary_active,
+        'cloudinary_url_present': bool(os.environ.get('CLOUDINARY_URL', '').strip()),
+        'cloudinary_init_error': getattr(settings, 'CLOUDINARY_INIT_ERROR', None),
+        'student_count': student_count,
+        'draft_count': draft_count,
+    })
 
 def poster_studio(request):
     students = StudentPlacement.objects.all().order_by('-created_at')
@@ -79,33 +131,42 @@ def api_create_student(request):
         color_theme = request.POST.get('color_theme', 'royal')
         poster_style = request.POST.get('poster_style', 'stacked')
         is_draft = request.POST.get('is_draft', 'false').lower() == 'true'
-        photo_scale = int(request.POST.get('photo_scale', 100))
-        photo_pos_x = int(request.POST.get('photo_pos_x', 0))
-        photo_pos_y = int(request.POST.get('photo_pos_y', 0))
+        photo_scale = _safe_int(request.POST.get('photo_scale'), 100)
+        photo_pos_x = _safe_int(request.POST.get('photo_pos_x'), 0)
+        photo_pos_y = _safe_int(request.POST.get('photo_pos_y'), 0)
         photo_file = request.FILES.get('photo')
 
-        student = StudentPlacement(
-            name=name,
-            company=company,
-            designation=designation,
-            qual1=qual1,
-            qual2=qual2,
-            college1=college1,
-            college2=college2,
-            training=training,
-            highlight_text=highlight_text,
-            color_theme=color_theme,
-            poster_style=poster_style,
-            is_draft=is_draft,
-            photo_scale=photo_scale,
-            photo_pos_x=photo_pos_x,
-            photo_pos_y=photo_pos_y,
-        )
+        try:
+            student = StudentPlacement(
+                name=name,
+                company=company,
+                designation=designation,
+                qual1=qual1,
+                qual2=qual2,
+                college1=college1,
+                college2=college2,
+                training=training,
+                highlight_text=highlight_text,
+                color_theme=color_theme,
+                poster_style=poster_style,
+                is_draft=is_draft,
+                photo_scale=photo_scale,
+                photo_pos_x=photo_pos_x,
+                photo_pos_y=photo_pos_y,
+            )
 
-        if photo_file:
-            student.photo = photo_file
+            if photo_file:
+                student.photo = photo_file
 
-        student.save()
+            student.save()
+
+            if photo_file:
+                _sync_cloud_photo_url(student)
+        except Exception as exc:
+            return JsonResponse({
+                'status': 'error',
+                'error': f'{type(exc).__name__}: {exc}',
+            }, status=500)
 
         return JsonResponse({
             'status': 'success',
@@ -149,17 +210,26 @@ def api_update_student(request, student_id):
         if 'is_draft' in request.POST:
             student.is_draft = request.POST.get('is_draft', 'false').lower() == 'true'
         if 'photo_scale' in request.POST:
-            student.photo_scale = int(request.POST.get('photo_scale', student.photo_scale))
+            student.photo_scale = _safe_int(request.POST.get('photo_scale'), student.photo_scale)
         if 'photo_pos_x' in request.POST:
-            student.photo_pos_x = int(request.POST.get('photo_pos_x', student.photo_pos_x))
+            student.photo_pos_x = _safe_int(request.POST.get('photo_pos_x'), student.photo_pos_x)
         if 'photo_pos_y' in request.POST:
-            student.photo_pos_y = int(request.POST.get('photo_pos_y', student.photo_pos_y))
+            student.photo_pos_y = _safe_int(request.POST.get('photo_pos_y'), student.photo_pos_y)
         
         photo_file = request.FILES.get('photo')
-        if photo_file:
-            student.photo = photo_file
+        try:
+            if photo_file:
+                student.photo = photo_file
 
-        student.save()
+            student.save()
+
+            if photo_file:
+                _sync_cloud_photo_url(student)
+        except Exception as exc:
+            return JsonResponse({
+                'status': 'error',
+                'error': f'{type(exc).__name__}: {exc}',
+            }, status=500)
 
         return JsonResponse({
             'status': 'success',

@@ -7,8 +7,17 @@ Secured & Production-Ready Configuration.
 import os
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
 from django.core.exceptions import ImproperlyConfigured
+
+# Helper to clean env vars pasted with quotes, whitespace, or accidental "KEY=" prefixes
+def _clean_env_value(value, key_name=None):
+    if not value:
+        return ''
+    cleaned = value.strip().strip("'\"")
+    if key_name and cleaned.startswith(f'{key_name}='):
+        cleaned = cleaned.split('=', 1)[1].strip().strip("'\"")
+    return cleaned
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -128,18 +137,48 @@ INSTALLED_APPS = [
 ]
 
 # Cloudinary cloud media storage (activated when CLOUDINARY_URL is present)
-cloudinary_url = os.environ.get('CLOUDINARY_URL')
-if cloudinary_url:
+CLOUDINARY_URL_RAW = _clean_env_value(os.environ.get('CLOUDINARY_URL', ''), 'CLOUDINARY_URL')
+CLOUDINARY_ACTIVE = False
+CLOUDINARY_INIT_ERROR = None
+CLOUDINARY_STORAGE = None
+
+if CLOUDINARY_URL_RAW:
     try:
+        parsed_cloudinary = urlparse(CLOUDINARY_URL_RAW)
+        if parsed_cloudinary.scheme != 'cloudinary' or not parsed_cloudinary.hostname or not parsed_cloudinary.username or not parsed_cloudinary.password:
+            raise ValueError("CLOUDINARY_URL must use format cloudinary://<api_key>:<api_secret>@<cloud_name>")
+        cloud_name = parsed_cloudinary.hostname
+        api_key = unquote(parsed_cloudinary.username)
+        api_secret = unquote(parsed_cloudinary.password)
+
+        # Keep normalized value in env for the cloudinary SDK (preserving URL-encoding)
+        os.environ['CLOUDINARY_URL'] = CLOUDINARY_URL_RAW
+
         import cloudinary
         import cloudinary_storage
-        INSTALLED_APPS.insert(0, 'cloudinary_storage')
+
+        cloudinary.config(
+            cloud_name=cloud_name,
+            api_key=api_key,
+            api_secret=api_secret,
+            secure=True,
+        )
+
+        # Insert cloudinary_storage before django.contrib.staticfiles per package docs
+        staticfiles_idx = INSTALLED_APPS.index('django.contrib.staticfiles')
+        INSTALLED_APPS.insert(staticfiles_idx, 'cloudinary_storage')
         INSTALLED_APPS.append('cloudinary')
+
         CLOUDINARY_STORAGE = {
-            'CLOUDINARY_URL': cloudinary_url,
+            'CLOUD_NAME': cloud_name,
+            'API_KEY': api_key,
+            'API_SECRET': api_secret,
+            'SECURE': True,
         }
-    except ImportError:
-        pass
+        CLOUDINARY_ACTIVE = True
+    except Exception as exc:
+        CLOUDINARY_INIT_ERROR = f'{type(exc).__name__}: {exc}'
+        print(f'[WARNING] Cloudinary disabled due to error: {CLOUDINARY_INIT_ERROR}', file=sys.stderr)
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
@@ -183,28 +222,36 @@ WSGI_APPLICATION = 'poster_studio.wsgi.application'
 # 5. DATABASE CONFIGURATION
 # -----------------------------------------------------------------------------
 # Supports standard SQLite locally, and DATABASE_URL for Postgres/MySQL in production
-database_url = os.environ.get('DATABASE_URL')
+database_url = _clean_env_value(os.environ.get('DATABASE_URL', ''), 'DATABASE_URL')
+DATABASE_URL_WARNING = None
 if database_url:
     url = urlparse(database_url)
-    engine = 'django.db.backends.sqlite3'
-    if url.scheme in ('postgres', 'postgresql'):
+    scheme = (url.scheme or '').lower()
+    engine = None
+    if scheme in ('postgres', 'postgresql', 'postgresql+psycopg2', 'postgresql+psycopg'):
         engine = 'django.db.backends.postgresql'
-    elif url.scheme == 'mysql':
+    elif scheme in ('mysql', 'mysql+pymysql'):
         engine = 'django.db.backends.mysql'
+    elif scheme in ('sqlite', 'sqlite3'):
+        engine = 'django.db.backends.sqlite3'
+    else:
+        DATABASE_URL_WARNING = f'Unrecognized DATABASE_URL scheme "{scheme or "empty"}"; falling back to SQLite.'
+        print(f'[WARNING] {DATABASE_URL_WARNING}', file=sys.stderr)
+        engine = 'django.db.backends.sqlite3'
 
     if engine == 'django.db.backends.sqlite3':
         DATABASES = {
             'default': {
                 'ENGINE': engine,
-                'NAME': url.path[1:] if url.path else BASE_DIR / 'db.sqlite3',
+                'NAME': url.path[1:] if (scheme in ('sqlite', 'sqlite3') and url.path) else BASE_DIR / 'db.sqlite3',
             }
         }
     else:
         db_config = {
             'ENGINE': engine,
-            'NAME': url.path[1:],
-            'USER': url.username or '',
-            'PASSWORD': url.password or '',
+            'NAME': unquote(url.path[1:]),
+            'USER': unquote(url.username) if url.username else '',
+            'PASSWORD': unquote(url.password) if url.password else '',
             'HOST': url.hostname or '',
             'PORT': url.port or '',
             'CONN_MAX_AGE': 600,
@@ -279,16 +326,11 @@ STORAGES = {
 # Do not crash the build if optional asset source maps are omitted
 WHITENOISE_MANIFEST_STRICT = False
 
-# Activate Cloudinary for media uploads when CLOUDINARY_URL is configured
-if os.environ.get('CLOUDINARY_URL'):
-    try:
-        import cloudinary
-        import cloudinary_storage
-        STORAGES["default"] = {
-            "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
-        }
-    except ImportError:
-        pass
+# Activate Cloudinary for media uploads when CLOUDINARY_URL initialized cleanly
+if CLOUDINARY_ACTIVE:
+    STORAGES["default"] = {
+        "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
+    }
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'

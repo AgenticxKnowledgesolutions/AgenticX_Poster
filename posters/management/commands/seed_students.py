@@ -1,8 +1,10 @@
 from django.core.management.base import BaseCommand
+from django.core.management.color import no_style
+from django.db import connection
 from posters.models import StudentPlacement
 
 class Command(BaseCommand):
-    help = 'Seeds initial placed student profiles with actual placement records'
+    help = 'Seeds initial placed student profiles only when the database is empty and resets ID sequence'
 
     def handle(self, *args, **kwargs):
         # 1. Clean up old dummy placeholder profiles if they exist
@@ -11,7 +13,12 @@ class Command(BaseCommand):
         if deleted_count > 0:
             self.stdout.write(f"Removed {deleted_count} dummy demo students.")
 
-        # 2. Real placed student records
+        # 2. Only seed real placed students when the table is empty so redeploys NEVER overwrite edits or deletions
+        if StudentPlacement.objects.exists():
+            self._reset_sequence()
+            self.stdout.write(self.style.NOTICE('Student records already exist — skipping seed to preserve live data.'))
+            return
+
         real_students = [
             {
                 'id': 1,
@@ -145,10 +152,21 @@ class Command(BaseCommand):
         for s in real_students:
             student_data = dict(s)
             pk = student_data.pop('id')
-            obj, created = StudentPlacement.objects.update_or_create(
+            obj, created = StudentPlacement.objects.get_or_create(
                 id=pk,
                 defaults=student_data
             )
-            count += 1
+            if created:
+                count += 1
 
+        self._reset_sequence()
         self.stdout.write(self.style.SUCCESS(f'Successfully seeded {count} real student placement profiles!'))
+
+    def _reset_sequence(self):
+        """Ensure PostgreSQL auto-increment sequence advances past explicitly seeded IDs."""
+        sql_list = connection.ops.sequence_reset_sql(no_style(), [StudentPlacement])
+        if sql_list:
+            with connection.cursor() as cursor:
+                for sql in sql_list:
+                    cursor.execute(sql)
+            self.stdout.write('Reset database ID sequence for StudentPlacement.')

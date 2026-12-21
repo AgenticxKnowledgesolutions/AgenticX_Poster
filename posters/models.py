@@ -1,4 +1,15 @@
+import os
+from django.conf import settings
 from django.db import models
+
+BUNDLED_STUDENT_PHOTOS = {
+    'students/IMG_20260930_123229588_MF_PORTRAITtt_l6keJhS.jpeg',
+    'students/anaghaaaaa_KtzW0Hc.jpeg',
+    'students/sreeraj.jpeg',
+    'students/carol_vvMhxYf.jpeg',
+    'students/Meenakshi.jpeg',
+    'students/amrutha.jpeg',
+}
 
 class StudentPlacement(models.Model):
     PLACEMENT_TYPE_CHOICES = [
@@ -42,8 +53,19 @@ class StudentPlacement(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     def get_photo_url(self):
+        # Always prefer an explicit HTTPS/HTTP cloud URL (e.g. Cloudinary)
+        if self.photo_url and self.photo_url.startswith(('http://', 'https://')):
+            return self.photo_url.replace('http://res.cloudinary.com/', 'https://res.cloudinary.com/', 1)
         if self.photo:
-            return self.photo.url
+            # Keep serving the 6 Git-bundled seed photos from /media/ so enabling Cloudinary never breaks them
+            if self.photo.name in BUNDLED_STUDENT_PHOTOS:
+                local_path = os.path.join(settings.MEDIA_ROOT, self.photo.name)
+                if os.path.isfile(local_path):
+                    return f'{settings.MEDIA_URL}{self.photo.name}'
+            url = self.photo.url
+            if url.startswith('http://res.cloudinary.com/'):
+                return url.replace('http://res.cloudinary.com/', 'https://res.cloudinary.com/', 1)
+            return url
         if self.photo_url:
             return self.photo_url
         return '/static/assets/student_1.jpg'
