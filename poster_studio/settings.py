@@ -164,9 +164,8 @@ if CLOUDINARY_URL_RAW:
             secure=True,
         )
 
-        # Insert cloudinary_storage before django.contrib.staticfiles per package docs
-        staticfiles_idx = INSTALLED_APPS.index('django.contrib.staticfiles')
-        INSTALLED_APPS.insert(staticfiles_idx, 'cloudinary_storage')
+        # Append cloudinary_storage AFTER django.contrib.staticfiles because WhiteNoise handles static files
+        INSTALLED_APPS.append('cloudinary_storage')
         INSTALLED_APPS.append('cloudinary')
 
         CLOUDINARY_STORAGE = {
@@ -331,6 +330,10 @@ if CLOUDINARY_ACTIVE:
     STORAGES["default"] = {
         "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
     }
+
+# Backward-compatibility shims for django-cloudinary-storage==0.3.0 on Django 5.1+/6.x
+STATICFILES_STORAGE = STORAGES["staticfiles"]["BACKEND"]
+DEFAULT_FILE_STORAGE = STORAGES["default"]["BACKEND"]
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
