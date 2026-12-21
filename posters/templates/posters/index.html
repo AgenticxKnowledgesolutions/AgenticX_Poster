@@ -5,6 +5,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
   <title>AgenticX — Student Placement Instagram 4:5 Poster Generator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -15,7 +16,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="{% static 'js/jspdf.umd.min.js' %}"></script>
-  <link rel="stylesheet" href="{% static 'css/styles.css' %}?v=16">
+  <link rel="stylesheet" href="{% static 'css/styles.css' %}?v=18">
   <style>
     /* Course optional toggle styling in sidebar */
     .course-toggle-wrap {
@@ -362,10 +363,10 @@
       <input type="hidden" id="initialPhotoPosX" value="{% if active_student and active_student.photo_pos_x %}{{ active_student.photo_pos_x }}{% else %}0{% endif %}">
       <input type="hidden" id="initialPhotoPosY" value="{% if active_student and active_student.photo_pos_y %}{{ active_student.photo_pos_y }}{% else %}0{% endif %}">
 
-      <label>Student name<input id="name" value="{% if active_student %}{{ active_student.name }}{% else %}ANJANA K S{% endif %}"></label>
-      <label>Company<input id="company" value="{% if active_student %}{{ active_student.company }}{% else %}Big 6 Company{% endif %}"></label>
-      <label>Designation (Optional)<input id="designation" value="{% if active_student %}{{ active_student.designation }}{% else %}Data Analyst{% endif %}"></label>
-      <label>Qualification line 1<input id="qual1" value="{% if active_student %}{{ active_student.qual1 }}{% else %}B.Tech CS with AI & ML{% endif %}"></label>
+      <label>Student name<input id="name" value="{% if active_student %}{{ active_student.name }}{% else %}NEW STUDENT NAME{% endif %}"></label>
+      <label>Company<input id="company" value="{% if active_student %}{{ active_student.company }}{% else %}Company Name{% endif %}"></label>
+      <label>Designation (Optional)<input id="designation" value="{% if active_student %}{{ active_student.designation }}{% else %}Job Role / Designation{% endif %}"></label>
+      <label>Qualification line 1<input id="qual1" value="{% if active_student %}{{ active_student.qual1 }}{% else %}B.Tech Computer Science{% endif %}"></label>
       <label>Qualification line 2<input id="qual2" value="{% if active_student %}{{ active_student.qual2 }}{% else %}(2026 Batch){% endif %}"></label>
       <label>College line 1<input id="college1" value="{% if active_student %}{{ active_student.college1 }}{% else %}College of Engineering{% endif %}"></label>
       <label>College line 2<input id="college2" value="{% if active_student %}{{ active_student.college2 }}{% else %}Attingal{% endif %}"></label>
@@ -506,12 +507,12 @@
 
               <!-- Student Name & Role Card -->
               <div class="blue-name-card">
-                <div class="stacked-card-name" id="stackedStudentName">{% if active_student %}{{ active_student.name }}{% else %}ANJANA K S{% endif %}</div>
+                <div class="stacked-card-name" id="stackedStudentName">{% if active_student %}{{ active_student.name }}{% else %}NEW STUDENT NAME{% endif %}</div>
                 <div class="placed-subhead"><i class="fa-solid fa-circle-check"></i> SUCCESSFULLY PLACED AT</div>
 
                 <div class="student-role-badges">
-                  <span class="badge-company" id="stackedStudentCompany"><i class="fa-solid fa-building"></i> {% if active_student %}{{ active_student.company }}{% else %}Big 6 Company{% endif %}</span>
-                  <span class="badge-role" id="stackedStudentDesignation"><i class="fa-solid fa-briefcase"></i> {% if active_student %}{{ active_student.designation }}{% else %}Data Analyst{% endif %}</span>
+                  <span class="badge-company" id="stackedStudentCompany"><i class="fa-solid fa-building"></i> {% if active_student %}{{ active_student.company }}{% else %}Company Name{% endif %}</span>
+                  <span class="badge-role" id="stackedStudentDesignation"><i class="fa-solid fa-briefcase"></i> {% if active_student %}{{ active_student.designation }}{% else %}Job Role / Designation{% endif %}</span>
                 </div>
               </div>
             </div>
@@ -532,7 +533,7 @@
                 <div class="ib-icon"><i class="fa-solid fa-user-graduate"></i></div>
                 <div class="ib-body">
                   <span class="ib-label">QUALIFICATION</span>
-                  <strong id="stackedQual">{% if active_student %}{{ active_student.qual1 }} {{ active_student.qual2 }}{% else %}B.Tech CS with AI & ML (2026 Batch){% endif %}</strong>
+                  <strong id="stackedQual">{% if active_student %}{{ active_student.qual1 }} {{ active_student.qual2 }}{% else %}B.Tech Computer Science (2026 Batch){% endif %}</strong>
                 </div>
               </div>
 
@@ -588,7 +589,7 @@
       </div>
     </main>
   </div>
-  <script src="{% static 'js/app.js' %}?v=16"></script>
+  <script src="{% static 'js/app.js' %}?v=18"></script>
   <script>
     function toggleCourseVisibility() {
       const showCourseCheckbox = document.getElementById("showCourse");

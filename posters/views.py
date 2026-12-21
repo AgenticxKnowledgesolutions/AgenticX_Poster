@@ -1,20 +1,95 @@
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse, HttpResponse
-from django.views.decorators.csrf import csrf_exempt
-from django.core.files.storage import default_storage
+from django.views.decorators.clickjacking import xframe_options_sameorigin
+from django.views.decorators.csrf import ensure_csrf_cookie
 from django.conf import settings
 from django.db import connection
+from django.utils import timezone
+from pathlib import Path
+from urllib.parse import urlparse
 import json
 import os
-from io import BytesIO
-from PIL import Image, ImageDraw, ImageFont
-from .models import StudentPlacement
+from PIL import Image, UnidentifiedImageError
+from .models import StudentPlacement, BUNDLED_STUDENT_PHOTOS
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 
 def _safe_int(value, default=0):
     try:
         return int(value) if value not in (None, '') else default
     except (TypeError, ValueError):
         return default
+
+def _validate_photo_upload(photo_file):
+    """Validate uploaded photo size, extension, and image integrity before storing."""
+    if not photo_file:
+        return None
+    if photo_file.size > MAX_UPLOAD_BYTES:
+        return 'Photo is too large. Maximum allowed size is 10 MB.'
+    ext = Path(photo_file.name or '').suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        return f'Unsupported image format "{ext or "unknown"}". Please upload JPG, PNG, WEBP, or GIF.'
+    content_type = getattr(photo_file, 'content_type', '') or ''
+    if content_type and not content_type.startswith('image/'):
+        return 'Uploaded file must be a valid image.'
+    try:
+        pos = photo_file.tell()
+    except Exception:
+        pos = 0
+    try:
+        img = Image.open(photo_file)
+        img.verify()
+    except (UnidentifiedImageError, OSError, SyntaxError):
+        return 'Uploaded file is not a valid or readable image.'
+    finally:
+        try:
+            photo_file.seek(pos)
+        except Exception:
+            pass
+    return None
+
+def _extract_cloudinary_public_id(photo_url):
+    """Extract Cloudinary public_id from a https://res.cloudinary.com/... URL for safe cleanup."""
+    if not photo_url or 'res.cloudinary.com' not in photo_url:
+        return None
+    try:
+        path = urlparse(photo_url).path
+        marker = '/image/upload/'
+        if marker not in path:
+            return None
+        after = path.split(marker, 1)[1]
+        parts = after.split('/')
+        # Strip optional version segment like v1700000000
+        if parts and parts[0].startswith('v') and parts[0][1:].isdigit():
+            parts = parts[1:]
+        if not parts:
+            return None
+        public_path = '/'.join(parts)
+        return str(Path(public_path).with_suffix('')).replace('\\', '/')
+    except Exception:
+        return None
+
+def _cleanup_old_photo(old_photo_name, old_photo_url, keep_bundled=True):
+    """Delete replaced/deleted non-bundled photos so storage stays clean over time."""
+    if keep_bundled and old_photo_name in BUNDLED_STUDENT_PHOTOS:
+        return
+    if old_photo_url and 'res.cloudinary.com' in old_photo_url and getattr(settings, 'CLOUDINARY_ACTIVE', False):
+        public_id = _extract_cloudinary_public_id(old_photo_url)
+        if public_id:
+            try:
+                import cloudinary.uploader
+                cloudinary.uploader.destroy(public_id, resource_type='image', invalidate=True)
+            except Exception:
+                pass
+        return
+    if old_photo_name and old_photo_name not in BUNDLED_STUDENT_PHOTOS:
+        local_path = Path(settings.MEDIA_ROOT) / old_photo_name
+        try:
+            if local_path.is_file():
+                local_path.unlink()
+        except Exception:
+            pass
 
 def _sync_cloud_photo_url(student):
     if not student.photo:
@@ -38,10 +113,14 @@ def api_health(request):
 
     student_count = None
     draft_count = None
+    cloudinary_photo_count = None
     db_error = None
     try:
         student_count = StudentPlacement.objects.count()
         draft_count = StudentPlacement.objects.filter(is_draft=True).count()
+        cloudinary_photo_count = StudentPlacement.objects.filter(
+            photo_url__startswith='https://res.cloudinary.com/'
+        ).count()
     except Exception as exc:
         db_error = f'{type(exc).__name__}: {exc}'
 
@@ -58,20 +137,61 @@ def api_health(request):
         'cloudinary_init_error': getattr(settings, 'CLOUDINARY_INIT_ERROR', None),
         'student_count': student_count,
         'draft_count': draft_count,
+        'cloudinary_photo_count': cloudinary_photo_count,
     })
 
+def api_backup_students(request):
+    """Download a JSON backup of all student placement records for office archiving."""
+    qs = StudentPlacement.objects.all().order_by('id')
+    records = []
+    for s in qs:
+        records.append({
+            'id': s.id,
+            'name': s.name,
+            'placement_type': s.placement_type,
+            'company': s.company,
+            'designation': s.designation,
+            'qual1': s.qual1,
+            'qual2': s.qual2,
+            'college1': s.college1,
+            'college2': s.college2,
+            'training': s.training,
+            'highlight_text': s.highlight_text,
+            'color_theme': s.color_theme,
+            'poster_style': s.poster_style,
+            'photo_name': s.photo.name if s.photo else None,
+            'photo_url': s.get_photo_url(),
+            'photo_scale': s.photo_scale,
+            'photo_pos_x': s.photo_pos_x,
+            'photo_pos_y': s.photo_pos_y,
+            'is_draft': s.is_draft,
+            'created_at': s.created_at.isoformat() if s.created_at else None,
+            'updated_at': s.updated_at.isoformat() if s.updated_at else None,
+        })
+    payload = {
+        'exported_at': timezone.now().isoformat(),
+        'count': len(records),
+        'students': records,
+    }
+    stamp = timezone.now().strftime('%Y%m%d_%H%M%S')
+    response = HttpResponse(
+        json.dumps(payload, indent=2, ensure_ascii=False),
+        content_type='application/json; charset=utf-8',
+    )
+    response['Content-Disposition'] = f'attachment; filename="agenticx_posters_backup_{stamp}.json"'
+    return response
+
+@ensure_csrf_cookie
+@xframe_options_sameorigin
 def poster_studio(request):
     students = StudentPlacement.objects.all().order_by('-created_at')
     edit_id = request.GET.get('edit')
-    is_new = ('new' in request.GET) or (request.GET.get('new') is not None)
     active_student = None
     if edit_id:
         active_student = StudentPlacement.objects.filter(pk=edit_id).first()
-    elif is_new:
-        active_student = None
-    else:
-        active_student = students.first() if students.exists() else None
-    
+    # Always open the site in fresh "New Poster" mode unless ?edit=<id> is provided
+    is_new = active_student is None
+
     context = {
         'students': students,
         'active_student': active_student,
@@ -79,6 +199,7 @@ def poster_studio(request):
     }
     return render(request, 'posters/index.html', context)
 
+@ensure_csrf_cookie
 def manage_posters(request):
     students = StudentPlacement.objects.all().order_by('-created_at')
     published_count = students.filter(is_draft=False).count()
@@ -116,7 +237,6 @@ def api_get_students(request):
         })
     return JsonResponse({'students': data})
 
-@csrf_exempt
 def api_create_student(request):
     if request.method == 'POST':
         name = request.POST.get('name', 'STUDENT NAME')
@@ -135,6 +255,11 @@ def api_create_student(request):
         photo_pos_x = _safe_int(request.POST.get('photo_pos_x'), 0)
         photo_pos_y = _safe_int(request.POST.get('photo_pos_y'), 0)
         photo_file = request.FILES.get('photo')
+
+        if photo_file:
+            validation_err = _validate_photo_upload(photo_file)
+            if validation_err:
+                return JsonResponse({'status': 'error', 'error': validation_err}, status=400)
 
         try:
             student = StudentPlacement(
@@ -189,10 +314,12 @@ def api_create_student(request):
         })
     return JsonResponse({'error': 'POST required'}, status=400)
 
-@csrf_exempt
 def api_update_student(request, student_id):
     if request.method == 'POST':
         student = get_object_or_404(StudentPlacement, pk=student_id)
+        old_photo_name = student.photo.name if student.photo else None
+        old_photo_url = student.photo_url
+
         student.name = request.POST.get('name', student.name)
         student.company = request.POST.get('company', student.company)
         student.designation = request.POST.get('designation', student.designation)
@@ -217,6 +344,10 @@ def api_update_student(request, student_id):
             student.photo_pos_y = _safe_int(request.POST.get('photo_pos_y'), student.photo_pos_y)
         
         photo_file = request.FILES.get('photo')
+        if photo_file:
+            validation_err = _validate_photo_upload(photo_file)
+            if validation_err:
+                return JsonResponse({'status': 'error', 'error': validation_err}, status=400)
         try:
             if photo_file:
                 student.photo = photo_file
@@ -225,6 +356,10 @@ def api_update_student(request, student_id):
 
             if photo_file:
                 _sync_cloud_photo_url(student)
+                # Clean up replaced non-bundled image after new upload succeeds
+                new_photo_name = student.photo.name if student.photo else None
+                if old_photo_name != new_photo_name or old_photo_url != student.photo_url:
+                    _cleanup_old_photo(old_photo_name, old_photo_url)
         except Exception as exc:
             return JsonResponse({
                 'status': 'error',
@@ -252,13 +387,15 @@ def api_update_student(request, student_id):
         })
     return JsonResponse({'error': 'POST required'}, status=400)
 
-@csrf_exempt
 def api_delete_student(request, student_id):
     if request.method in ['POST', 'DELETE']:
         student = get_object_or_404(StudentPlacement, pk=student_id)
         s_id = student.id
         s_name = student.name
+        old_photo_name = student.photo.name if student.photo else None
+        old_photo_url = student.photo_url
         student.delete()
+        _cleanup_old_photo(old_photo_name, old_photo_url)
         return JsonResponse({
             'status': 'success',
             'id': s_id,
@@ -267,64 +404,9 @@ def api_delete_student(request, student_id):
     return JsonResponse({'error': 'POST or DELETE required'}, status=400)
 
 def download_poster_backend(request, student_id):
+    # Ensure direct /download/<id>/ links always render the exact official studio poster template
     student = get_object_or_404(StudentPlacement, pk=student_id)
-    
-    # Generate 1080 x 1350 px image (4:5 ratio) strictly
-    W, H = 1080, 1350
-    img = Image.new('RGB', (W, H), color='#081735')
-    draw = ImageDraw.Draw(img)
-
-    # Draw header bar
-    draw.rectangle([0, 0, W, 140], fill='#052b63')
-    draw.rectangle([0, 140, W, 146], fill='#159be8')
-
-    # Header text
-    try:
-        font_title = ImageFont.truetype("arial.ttf", 36)
-        font_sub = ImageFont.truetype("arial.ttf", 20)
-        font_badge = ImageFont.truetype("arial.ttf", 24)
-        font_placed = ImageFont.truetype("arial.ttf", 110)
-        font_name = ImageFont.truetype("arial.ttf", 48)
-        font_role = ImageFont.truetype("arial.ttf", 36)
-        font_info = ImageFont.truetype("arial.ttf", 22)
-    except IOError:
-        font_title = font_sub = font_badge = font_placed = font_name = font_role = font_info = ImageFont.load_default()
-
-    draw.text((40, 35), "AgenticX Knowledge Solutions", fill='#ffffff', font=font_title)
-    draw.text((40, 85), "STUDENT PLACEMENT STUDIO • INSTAGRAM 4:5 POSTER", fill='#a9d9fb', font=font_sub)
-    draw.rectangle([W-320, 40, W-40, 100], fill='#1269ca')
-    draw.text((W-300, 55), "★ PLACEMENT ALERT", fill='#ffffff', font=font_badge)
-
-    # PLACED backdrop typography
-    h_text = (student.highlight_text or "PLACED").upper()
-    y_stack = 170
-    for i in range(4):
-        draw.text((60, y_stack + (i * 120)), h_text, fill='#0d2857', font=font_placed)
-
-    # Info card area at bottom
-    draw.rectangle([50, 940, W-50, 1220], fill='#ffffff')
-    draw.rectangle([50, 940, W-50, 946], fill='#159be8')
-
-    draw.text((80, 970), f"STUDENT: {student.name}", fill='#081735', font=font_name)
-    draw.text((80, 1035), f"COMPANY: {student.company}  |  ROLE: {student.designation}", fill='#1269ca', font=font_role)
-    if student.training and student.training.strip():
-        draw.text((80, 1085), f"COURSE: {student.training}", fill='#1d334d', font=font_info)
-        draw.text((80, 1125), f"QUALIFICATION: {student.qual1} {student.qual2}", fill='#1d334d', font=font_info)
-        draw.text((80, 1165), f"COLLEGE: {student.college1}, {student.college2}", fill='#1d334d', font=font_info)
-    else:
-        draw.text((80, 1100), f"QUALIFICATION: {student.qual1} {student.qual2}", fill='#1d334d', font=font_info)
-        draw.text((80, 1150), f"COLLEGE: {student.college1}, {student.college2}", fill='#1d334d', font=font_info)
-
-    # Draw footer
-    draw.rectangle([0, 1260, W, H], fill='#052b63')
-    draw.text((60, 1290), "agenticx.co.in   |   +91 9496552094   |   +91 9496852094", fill='#ffffff', font=font_sub)
-
-    # Save to buffer
-    buffer = BytesIO()
-    img.save(buffer, format='PNG', quality=100)
-    buffer.seek(0)
-
-    filename = f"{student.name.replace(' ', '_')}_4x5_Poster.png"
-    response = HttpResponse(buffer.getvalue(), content_type='image/png')
-    response['Content-Disposition'] = f'attachment; filename="{filename}"'
-    return response
+    fmt = request.GET.get('format', 'png').lower()
+    if fmt not in ('png', 'pdf'):
+        fmt = 'png'
+    return redirect(f'/?edit={student.id}&autoexport={fmt}')

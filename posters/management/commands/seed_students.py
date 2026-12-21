@@ -1,3 +1,5 @@
+from django.conf import settings
+from django.core.management import call_command
 from django.core.management.base import BaseCommand
 from django.core.management.color import no_style
 from django.db import connection
@@ -17,6 +19,7 @@ class Command(BaseCommand):
         if StudentPlacement.objects.exists():
             self._reset_sequence()
             self.stdout.write(self.style.NOTICE('Student records already exist — skipping seed to preserve live data.'))
+            self._sync_cloudinary_photos()
             return
 
         real_students = [
@@ -161,6 +164,12 @@ class Command(BaseCommand):
 
         self._reset_sequence()
         self.stdout.write(self.style.SUCCESS(f'Successfully seeded {count} real student placement profiles!'))
+        self._sync_cloudinary_photos()
+
+    def _sync_cloudinary_photos(self):
+        """When Cloudinary is active, automatically upload any local-only photos once."""
+        if getattr(settings, 'CLOUDINARY_ACTIVE', False):
+            call_command('migrate_photos_to_cloudinary', stdout=self.stdout)
 
     def _reset_sequence(self):
         """Ensure PostgreSQL auto-increment sequence advances past explicitly seeded IDs."""

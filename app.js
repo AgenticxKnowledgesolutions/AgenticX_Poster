@@ -1,5 +1,47 @@
 const $ = id => document.getElementById(id);
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getCsrfToken() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta && meta.content && meta.content !== "NOTPROVIDED") {
+    return meta.content;
+  }
+  const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+function resetPhotoFileInputAfterSave(photoUrl) {
+  const photoInputEl = $("photo");
+  if (photoInputEl) {
+    photoInputEl.value = "";
+  }
+  if (photoUrl) {
+    const img = $("stackedStudentPhoto");
+    if (img) img.src = photoUrl;
+  }
+}
+
+async function refreshManageCountBadge() {
+  try {
+    const res = await fetch("/api/students/");
+    if (!res.ok) return;
+    const data = await res.json();
+    const count = Array.isArray(data.students) ? data.students.length : null;
+    const link = document.querySelector(".btn-manage-link");
+    if (link && count !== null) {
+      link.innerHTML = `<i class="fa-solid fa-folder-open"></i> Manage Posters (${count})`;
+    }
+  } catch (e) {}
+}
+
 const pairs = [
   ["name", "stackedStudentName"],
   ["company", "stackedStudentCompany"],
@@ -19,11 +61,11 @@ function updateDesignation() {
   const stackedComp = $("stackedStudentCompany");
   
   if (stackedDesig) {
-    stackedDesig.innerHTML = `<i class="fa-solid fa-briefcase"></i> ${val || "Data Analyst"}`;
+    stackedDesig.innerHTML = `<i class="fa-solid fa-briefcase"></i> ${escapeHtml(val || "Job Role / Designation")}`;
     stackedDesig.style.display = val ? "inline-flex" : "none";
   }
   if (stackedComp) {
-    stackedComp.innerHTML = `<i class="fa-solid fa-building"></i> ${compVal || "Big 6 Company"}`;
+    stackedComp.innerHTML = `<i class="fa-solid fa-building"></i> ${escapeHtml(compVal || "Company Name")}`;
     stackedComp.style.display = compVal ? "inline-flex" : "none";
   }
 }
@@ -608,10 +650,11 @@ function checkLocalDraft() {
     const raw = localStorage.getItem(LOCAL_DRAFT_KEY);
     if (!raw) return;
     const draft = JSON.parse(raw);
-    const activeId = $("activeStudentId")?.value;
-    
-    // If user is editing a specific saved student in Django, don't nag with local draft unless student matches
-    if (activeId && draft.activeStudentId && draft.activeStudentId !== activeId) {
+    const activeId = String($("activeStudentId")?.value || "").trim();
+    const draftId = String(draft.activeStudentId || "").trim();
+
+    // Never leak a draft from an existing saved student onto the fresh New Poster page (or a different student)
+    if (activeId !== draftId) {
       return;
     }
 
@@ -668,7 +711,7 @@ if ($("resumeDraftBtn")) {
         banner.style.background = "#fffbeb";
         banner.style.borderColor = "#fde68a";
         banner.style.color = "#92400e";
-        banner.innerHTML = `<i class="fa-solid fa-file-pen" style="color: #f59e0b;"></i> Continuing Draft: <b>${draft.name || 'Recovered Draft'}</b> <span style="background: #fef3c7; color: #b45309; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-left: 4px;">LOCAL DRAFT</span>`;
+        banner.innerHTML = `<i class="fa-solid fa-file-pen" style="color: #f59e0b;"></i> Continuing Draft: <b>${escapeHtml(draft.name || 'Recovered Draft')}</b> <span style="background: #fef3c7; color: #b45309; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-left: 4px;">LOCAL DRAFT</span>`;
       }
 
       if ($("localDraftAlert")) $("localDraftAlert").style.display = "none";
@@ -817,11 +860,14 @@ if ($("saveDraftBtn")) {
     try {
       const res = await fetch(url, {
         method: "POST",
+        headers: { "X-CSRFToken": getCsrfToken() },
         body: formData
       });
       const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && data.status === "success") {
         if ($("activeStudentId")) $("activeStudentId").value = data.id;
+        resetPhotoFileInputAfterSave(data.photo_url);
+        refreshManageCountBadge();
 
         // Update banner mode to Draft
         const banner = $("editingModeBanner");
@@ -829,7 +875,7 @@ if ($("saveDraftBtn")) {
           banner.style.background = "#fffbeb";
           banner.style.borderColor = "#fde68a";
           banner.style.color = "#92400e";
-          banner.innerHTML = `<i class="fa-solid fa-file-pen" style="color: #f59e0b;"></i> Continuing Draft: <b>${data.name}</b> <span style="background: #fef3c7; color: #b45309; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-left: 4px;">DRAFT SAVED</span>`;
+          banner.innerHTML = `<i class="fa-solid fa-file-pen" style="color: #f59e0b;"></i> Continuing Draft: <b>${escapeHtml(data.name)}</b> <span style="background: #fef3c7; color: #b45309; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-left: 4px;">DRAFT SAVED</span>`;
         }
 
         const updateBtn = $("updateDbBtn");
@@ -838,7 +884,7 @@ if ($("saveDraftBtn")) {
         // Save snapshot to local storage
         try {
           const snapshot = getFormDataSnapshot();
-          snapshot.activeStudentId = data.id;
+          snapshot.activeStudentId = String(data.id);
           localStorage.setItem(LOCAL_DRAFT_KEY, JSON.stringify(snapshot));
         } catch (e) {}
 
@@ -846,7 +892,7 @@ if ($("saveDraftBtn")) {
 
         alert(`Draft saved successfully for "${data.name}"!\nYou can continue editing anytime from Manage Posters or right here.`);
       } else {
-        alert("Failed to save draft: " + JSON.stringify(data));
+        alert("Failed to save draft: " + (data.error || JSON.stringify(data)));
       }
     } catch (err) {
       console.error("Save draft error:", err);
@@ -891,11 +937,14 @@ if ($("saveNewDbBtn")) {
     try {
       const res = await fetch("/api/students/create/", {
         method: "POST",
+        headers: { "X-CSRFToken": getCsrfToken() },
         body: formData
       });
       const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && data.status === "success") {
         if ($("activeStudentId")) $("activeStudentId").value = data.id;
+        resetPhotoFileInputAfterSave(data.photo_url);
+        refreshManageCountBadge();
 
         // Clear local draft since it is now published
         localStorage.removeItem(LOCAL_DRAFT_KEY);
@@ -907,7 +956,7 @@ if ($("saveNewDbBtn")) {
           banner.style.background = "#f0f9ff";
           banner.style.borderColor = "#bae6fd";
           banner.style.color = "#0369a1";
-          banner.innerHTML = `<i class="fa-solid fa-pen-to-square"></i> Editing: <b>${data.name}</b>`;
+          banner.innerHTML = `<i class="fa-solid fa-pen-to-square"></i> Editing: <b>${escapeHtml(data.name)}</b>`;
         }
 
         const updateBtn = $("updateDbBtn");
@@ -915,7 +964,7 @@ if ($("saveNewDbBtn")) {
 
         alert(`Successfully created and published poster for "${data.name}"!`);
       } else {
-        alert("Failed to create new poster: " + JSON.stringify(data));
+        alert("Failed to create new poster: " + (data.error || JSON.stringify(data)));
       }
     } catch (err) {
       console.error("Save error:", err);
@@ -966,10 +1015,13 @@ if ($("updateDbBtn")) {
     try {
       const res = await fetch(`/api/students/update/${activeId}/`, {
         method: "POST",
+        headers: { "X-CSRFToken": getCsrfToken() },
         body: formData
       });
       const data = await res.json();
-      if (data.status === "success") {
+      if (res.ok && data.status === "success") {
+        resetPhotoFileInputAfterSave(data.photo_url);
+
         // Clear local draft since it is now saved/published
         localStorage.removeItem(LOCAL_DRAFT_KEY);
         if ($("localDraftAlert")) $("localDraftAlert").style.display = "none";
@@ -980,12 +1032,12 @@ if ($("updateDbBtn")) {
           banner.style.background = "#f0f9ff";
           banner.style.borderColor = "#bae6fd";
           banner.style.color = "#0369a1";
-          banner.innerHTML = `<i class="fa-solid fa-pen-to-square"></i> Editing: <b>${data.name}</b>`;
+          banner.innerHTML = `<i class="fa-solid fa-pen-to-square"></i> Editing: <b>${escapeHtml(data.name)}</b>`;
         }
 
         alert(`Successfully updated and published poster for "${data.name}"!`);
       } else {
-        alert("Failed to update poster: " + JSON.stringify(data));
+        alert("Failed to update poster: " + (data.error || JSON.stringify(data)));
       }
     } catch (err) {
       console.error("Update error:", err);
@@ -997,152 +1049,104 @@ if ($("updateDbBtn")) {
   };
 }
 
-// High resolution PNG download for active 4:5 Instagram Portrait Post (1080x1350 px)
-if ($("download")) {
-  $("download").onclick = async () => {
-    const poster = $("poster");
-    if (!poster) {
-      alert("Poster preview container not found.");
-      return;
-    }
-
-    const btn = $("download");
-    const originalHtml = btn.innerHTML;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating 4:5 PNG...';
-    btn.disabled = true;
-
-    // Create an offscreen container for clean 1080x1350 unscaled capture
-    const cloneWrapper = document.createElement("div");
-    cloneWrapper.style.position = "fixed";
-    cloneWrapper.style.left = "-9999px";
-    cloneWrapper.style.top = "0";
-    cloneWrapper.style.width = "1080px";
-    cloneWrapper.style.height = "1350px";
-    cloneWrapper.style.overflow = "hidden";
-    cloneWrapper.style.zIndex = "-9999";
-    document.body.appendChild(cloneWrapper);
-
-    try {
-      const clonedPoster = poster.cloneNode(true);
-      clonedPoster.style.transform = "none";
-      clonedPoster.style.margin = "0";
-      clonedPoster.style.position = "relative";
-      clonedPoster.style.left = "0";
-      clonedPoster.style.top = "0";
-      clonedPoster.style.width = "1080px";
-      clonedPoster.style.height = "1350px";
-
-      // Clean up Canva editing overlays from cloned poster
-      clonedPoster.querySelectorAll(".canva-photo-toolbar, .canva-crop-grid, .canva-drag-indicator").forEach(el => el.remove());
-
-      cloneWrapper.appendChild(clonedPoster);
-
-      // Wait 100ms for cloned assets to settle
-      await new Promise(r => setTimeout(r, 100));
-
-      const canvas = await html2canvas(clonedPoster, {
-        width: 1080,
-        height: 1350,
-        scale: 2, // High resolution crisp output (2160 x 2700 px)
-        useCORS: true,
-        allowTaint: true,
-        backgroundColor: "#ffffff",
-        logging: false,
-        scrollX: 0,
-        scrollY: 0,
-        windowWidth: 1080,
-        windowHeight: 1350
-      });
-
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          alert("Failed to create PNG image blob.");
-          return;
-        }
-        const rawName = ($("name")?.value || "Student").trim();
-        const fileName = `${rawName.replace(/\s+/g, "_")}_4x5_Poster.png`;
-
-        const blobUrl = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.download = fileName;
-        link.href = blobUrl;
-        document.body.appendChild(link);
-        link.click();
-
-        setTimeout(() => {
-          URL.revokeObjectURL(blobUrl);
-          if (document.body.contains(link)) {
-            document.body.removeChild(link);
-          }
-        }, 1000);
-      }, "image/png", 1.0);
-    } catch (err) {
-      console.error("Error generating poster image:", err);
-      const activeId = $("activeStudentId")?.value;
-      if (activeId) {
-        window.location.href = `/download/${activeId}/`;
-      } else {
-        alert("Failed to generate PNG image: " + err.message);
-      }
-    } finally {
-      if (document.body.contains(cloneWrapper)) {
-        document.body.removeChild(cloneWrapper);
-      }
-      btn.innerHTML = originalHtml;
-      btn.disabled = false;
-    }
-  };
+// Wait for all images inside a container to finish loading before capture
+async function waitForImagesLoaded(container, timeoutMs = 10000) {
+  const imgs = Array.from(container.querySelectorAll("img"));
+  await Promise.all(imgs.map(img => {
+    if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+    return new Promise(resolve => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      img.addEventListener("load", done, { once: true });
+      img.addEventListener("error", done, { once: true });
+      setTimeout(done, timeoutMs);
+    });
+  }));
 }
 
-// High resolution PDF download for ONLY the active 4:5 Poster (1080x1350 px)
-if ($("print")) {
-  $("print").onclick = async () => {
-    const poster = $("poster");
-    if (!poster) {
-      alert("Poster preview element not found.");
-      return;
+// Wait for web fonts to settle so exported typography matches the live template
+async function waitForFontsAndAssets(container) {
+  try {
+    if (document.fonts && document.fonts.ready) {
+      await Promise.race([
+        document.fonts.ready,
+        new Promise(r => setTimeout(r, 4000))
+      ]);
     }
+  } catch (e) {}
+  await waitForImagesLoaded(container);
+  await new Promise(r => setTimeout(r, 120));
+}
 
-    const btn = $("print");
-    const originalHtml = btn.innerHTML;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating 4:5 PDF...';
-    btn.disabled = true;
+function getSafeExportFileName(ext) {
+  const rawName = ($("name")?.value || "Student").trim().replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_");
+  const cleanName = rawName || "Student";
+  return ext === "pdf"
+    ? `AgenticX_${cleanName}_Placement_Poster.pdf`
+    : `AgenticX_${cleanName}_4x5_Poster.png`;
+}
 
-    // Create an offscreen unscaled container for clean 1080x1350 capture
-    const cloneWrapper = document.createElement("div");
-    cloneWrapper.style.position = "fixed";
-    cloneWrapper.style.left = "-9999px";
-    cloneWrapper.style.top = "0";
-    cloneWrapper.style.width = "1080px";
-    cloneWrapper.style.height = "1350px";
-    cloneWrapper.style.overflow = "hidden";
-    cloneWrapper.style.zIndex = "-9999";
-    document.body.appendChild(cloneWrapper);
+function triggerBlobDownload(blob, fileName) {
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.download = fileName;
+  link.href = blobUrl;
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(blobUrl);
+    if (document.body.contains(link)) {
+      document.body.removeChild(link);
+    }
+  }, 1500);
+}
 
-    try {
-      const clonedPoster = poster.cloneNode(true);
-      clonedPoster.style.transform = "none";
-      clonedPoster.style.margin = "0";
-      clonedPoster.style.position = "relative";
-      clonedPoster.style.left = "0";
-      clonedPoster.style.top = "0";
-      clonedPoster.style.width = "1080px";
-      clonedPoster.style.height = "1350px";
+// Clone the real 1080x1350 poster offscreen (stripping Canva UI controls) and rasterize via html2canvas
+async function capturePosterCanvas(measureLinks = false) {
+  const poster = $("poster");
+  if (!poster) {
+    throw new Error("Poster preview container not found.");
+  }
 
-      // Clean up Canva editing overlays from cloned poster
-      clonedPoster.querySelectorAll(".canva-photo-toolbar, .canva-crop-grid, .canva-drag-indicator").forEach(el => el.remove());
+  const cloneWrapper = document.createElement("div");
+  cloneWrapper.style.position = "fixed";
+  cloneWrapper.style.left = "-9999px";
+  cloneWrapper.style.top = "0";
+  cloneWrapper.style.width = "1080px";
+  cloneWrapper.style.height = "1350px";
+  cloneWrapper.style.overflow = "hidden";
+  cloneWrapper.style.zIndex = "-9999";
+  document.body.appendChild(cloneWrapper);
 
-      cloneWrapper.appendChild(clonedPoster);
+  try {
+    const clonedPoster = poster.cloneNode(true);
+    clonedPoster.style.transform = "none";
+    clonedPoster.style.margin = "0";
+    clonedPoster.style.position = "relative";
+    clonedPoster.style.left = "0";
+    clonedPoster.style.top = "0";
+    clonedPoster.style.width = "1080px";
+    clonedPoster.style.height = "1350px";
 
-      // Wait 100ms for assets to settle
-      await new Promise(r => setTimeout(r, 100));
+    // Clean up Canva editing overlays from cloned poster
+    clonedPoster.querySelectorAll(".canva-photo-toolbar, .canva-crop-grid, .canva-drag-indicator").forEach(el => el.remove());
 
-      // Measure exact bounding boxes for clickable links in 1080x1350 PDF space
+    cloneWrapper.appendChild(clonedPoster);
+
+    // Ensure fonts & student photo (including Cloudinary CORS image) are fully loaded
+    await waitForFontsAndAssets(clonedPoster);
+
+    let linkBounds = null;
+    if (measureLinks) {
       const posterRect = clonedPoster.getBoundingClientRect();
       const scaleX = 1080 / (posterRect.width || 1080);
       const scaleY = 1350 / (posterRect.height || 1350);
 
-      function getLinkBounds(element, paddingX = 4, paddingY = 4) {
+      const getLinkBounds = (element, paddingX = 4, paddingY = 4) => {
         if (!element) return null;
         const rect = element.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return null;
@@ -1152,90 +1156,229 @@ if ($("print")) {
           w: (rect.width + paddingX * 2) * scaleX,
           h: (rect.height + paddingY * 2) * scaleY
         };
-      }
+      };
 
       const webEl = clonedPoster.querySelector("#footerWebLink") || clonedPoster.querySelector(".footer-web");
       const linkedinEl = clonedPoster.querySelector("#footerLinkedinLink") || clonedPoster.querySelector('a[href*="linkedin"]');
       const instaEl = clonedPoster.querySelector("#footerInstagramLink") || clonedPoster.querySelector('a[href*="instagram"]');
 
-      const webBounds = getLinkBounds(webEl, 4, 4);
-      const linkedinBounds = getLinkBounds(linkedinEl, 6, 6);
-      const instaBounds = getLinkBounds(instaEl, 6, 6);
+      linkBounds = {
+        web: getLinkBounds(webEl, 4, 4),
+        linkedin: getLinkBounds(linkedinEl, 6, 6),
+        insta: getLinkBounds(instaEl, 6, 6)
+      };
+    }
 
-      const canvas = await html2canvas(clonedPoster, {
-        width: 1080,
-        height: 1350,
-        scale: 2, // High resolution crisp output (2160 x 2700 px)
-        useCORS: true,
-        allowTaint: true,
-        backgroundColor: "#ffffff",
-        logging: false,
-        scrollX: 0,
-        scrollY: 0,
-        windowWidth: 1080,
-        windowHeight: 1350
-      });
+    const canvas = await html2canvas(clonedPoster, {
+      width: 1080,
+      height: 1350,
+      scale: 2, // High resolution crisp output (2160 x 2700 px)
+      useCORS: true,
+      allowTaint: false,
+      backgroundColor: "#ffffff",
+      logging: false,
+      scrollX: 0,
+      scrollY: 0,
+      windowWidth: 1080,
+      windowHeight: 1350
+    });
 
+    return { canvas, linkBounds };
+  } finally {
+    if (document.body.contains(cloneWrapper)) {
       document.body.removeChild(cloneWrapper);
+    }
+  }
+}
 
-      const rawName = ($("name")?.value || "Student").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
-      const fileName = `AgenticX_${rawName}_Placement_Poster.pdf`;
+async function exportPosterAsPNG({ notifyParent = false, requestId = null } = {}) {
+  const { canvas } = await capturePosterCanvas(false);
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob(b => {
+      if (b) resolve(b);
+      else reject(new Error("Failed to encode PNG image blob (check image CORS headers)."));
+    }, "image/png", 1.0);
+  });
 
-      // Use jsPDF to generate an exact single-page 4:5 PDF with clickable annotations
-      const jsPDFConstructor = window.jspdf ? window.jspdf.jsPDF : window.jsPDF;
-      if (jsPDFConstructor) {
-        // PDF with exact 1080 x 1350 pt dimensions (1 single page, 4:5 ratio)
-        const pdf = new jsPDFConstructor({
-          orientation: "portrait",
-          unit: "pt",
-          format: [1080, 1350],
-          compress: true
-        });
+  const fileName = getSafeExportFileName("png");
+  if (notifyParent && window.parent && window.parent !== window) {
+    window.parent.postMessage({
+      type: "agenticx-export",
+      status: "success",
+      format: "png",
+      requestId,
+      fileName,
+      blob
+    }, window.location.origin);
+  } else {
+    triggerBlobDownload(blob, fileName);
+  }
+  return { fileName, blob };
+}
 
-        const imgData = canvas.toDataURL("image/jpeg", 0.96);
-        pdf.addImage(imgData, "JPEG", 0, 0, 1080, 1350, undefined, "FAST");
+async function exportPosterAsPDF({ notifyParent = false, requestId = null } = {}) {
+  const { canvas, linkBounds } = await capturePosterCanvas(true);
+  const fileName = getSafeExportFileName("pdf");
 
-        // Add clickable hyperlinks over the rasterized canvas
-        // 1. Website Link
-        const finalWebBounds = webBounds || { x: 45, y: 1276, w: 220, h: 60 };
-        pdf.link(finalWebBounds.x, finalWebBounds.y, finalWebBounds.w, finalWebBounds.h, {
-          url: "https://www.agenticx.co.in/"
-        });
+  const finalWebBounds = linkBounds?.web || { x: 45, y: 1276, w: 220, h: 60 };
+  const finalLinkedinBounds = linkBounds?.linkedin || { x: 935, y: 1280, w: 50, h: 50 };
+  const finalInstaBounds = linkBounds?.insta || { x: 990, y: 1280, w: 50, h: 50 };
 
-        // 2. LinkedIn Link
-        const finalLinkedinBounds = linkedinBounds || { x: 935, y: 1280, w: 50, h: 50 };
-        pdf.link(finalLinkedinBounds.x, finalLinkedinBounds.y, finalLinkedinBounds.w, finalLinkedinBounds.h, {
-          url: "https://www.linkedin.com/company/agenticx-knowledge-solutions/"
-        });
+  // Use jsPDF to generate an exact single-page 4:5 PDF with clickable annotations
+  const jsPDFConstructor = window.jspdf ? window.jspdf.jsPDF : window.jsPDF;
+  if (jsPDFConstructor) {
+    const pdf = new jsPDFConstructor({
+      orientation: "portrait",
+      unit: "pt",
+      format: [1080, 1350],
+      compress: true
+    });
 
-        // 3. Instagram Link
-        const finalInstaBounds = instaBounds || { x: 990, y: 1280, w: 50, h: 50 };
-        pdf.link(finalInstaBounds.x, finalInstaBounds.y, finalInstaBounds.w, finalInstaBounds.h, {
-          url: "https://www.instagram.com/agenticxknowledgesolutions"
-        });
+    const imgData = canvas.toDataURL("image/jpeg", 0.96);
+    pdf.addImage(imgData, "JPEG", 0, 0, 1080, 1350, undefined, "FAST");
 
-        pdf.save(fileName);
-      } else {
-        // Fallback: If jsPDF is not found, print popup containing strictly the poster image with links
-        const finalWebBounds = webBounds || { x: 45, y: 1276, w: 220, h: 60 };
-        const finalLinkedinBounds = linkedinBounds || { x: 935, y: 1280, w: 50, h: 50 };
-        const finalInstaBounds = instaBounds || { x: 990, y: 1280, w: 50, h: 50 };
-        const imgUri = canvas.toDataURL("image/png");
-        const printWindow = window.open("", "_blank");
-        if (printWindow) {
-          printWindow.document.write(`<!doctype html><html><head><title>${fileName}</title><style>@page{size:1080px 1350px;margin:0;}html,body{margin:0;padding:0;background:#fff;position:relative;}img{width:1080px;height:1350px;display:block;margin:0 auto;}.pdf-link{position:absolute;display:block;}</style></head><body><div style="position:relative;width:1080px;height:1350px;margin:0 auto;"><img src="${imgUri}"><a href="https://www.agenticx.co.in/" target="_blank" class="pdf-link" style="left:${finalWebBounds.x}px;top:${finalWebBounds.y}px;width:${finalWebBounds.w}px;height:${finalWebBounds.h}px;"></a><a href="https://www.linkedin.com/company/agenticx-knowledge-solutions/" target="_blank" class="pdf-link" style="left:${finalLinkedinBounds.x}px;top:${finalLinkedinBounds.y}px;width:${finalLinkedinBounds.w}px;height:${finalLinkedinBounds.h}px;"></a><a href="https://www.instagram.com/agenticxknowledgesolutions" target="_blank" class="pdf-link" style="left:${finalInstaBounds.x}px;top:${finalInstaBounds.y}px;width:${finalInstaBounds.w}px;height:${finalInstaBounds.h}px;"></a></div><script>window.onload=function(){window.print();setTimeout(()=>window.close(),1000);};<\/script></body></html>`);
-          printWindow.document.close();
-        }
-      }
+    // 1. Website Link
+    pdf.link(finalWebBounds.x, finalWebBounds.y, finalWebBounds.w, finalWebBounds.h, {
+      url: "https://www.agenticx.co.in/"
+    });
+
+    // 2. LinkedIn Link
+    pdf.link(finalLinkedinBounds.x, finalLinkedinBounds.y, finalLinkedinBounds.w, finalLinkedinBounds.h, {
+      url: "https://www.linkedin.com/company/agenticx-knowledge-solutions/"
+    });
+
+    // 3. Instagram Link
+    pdf.link(finalInstaBounds.x, finalInstaBounds.y, finalInstaBounds.w, finalInstaBounds.h, {
+      url: "https://www.instagram.com/agenticxknowledgesolutions"
+    });
+
+    if (notifyParent && window.parent && window.parent !== window) {
+      const pdfBlob = pdf.output("blob");
+      window.parent.postMessage({
+        type: "agenticx-export",
+        status: "success",
+        format: "pdf",
+        requestId,
+        fileName,
+        blob: pdfBlob
+      }, window.location.origin);
+      return { fileName, blob: pdfBlob };
+    } else {
+      pdf.save(fileName);
+      return { fileName };
+    }
+  } else {
+    if (notifyParent && window.parent && window.parent !== window) {
+      throw new Error("jsPDF library failed to load.");
+    }
+    // Fallback: print popup containing strictly the poster image with links
+    const imgUri = canvas.toDataURL("image/png");
+    const printWindow = window.open("", "_blank");
+    if (printWindow) {
+      printWindow.document.write(`<!doctype html><html><head><title>${fileName}</title><style>@page{size:1080px 1350px;margin:0;}html,body{margin:0;padding:0;background:#fff;position:relative;}img{width:1080px;height:1350px;display:block;margin:0 auto;}.pdf-link{position:absolute;display:block;}</style></head><body><div style="position:relative;width:1080px;height:1350px;margin:0 auto;"><img src="${imgUri}"><a href="https://www.agenticx.co.in/" target="_blank" class="pdf-link" style="left:${finalWebBounds.x}px;top:${finalWebBounds.y}px;width:${finalWebBounds.w}px;height:${finalWebBounds.h}px;"></a><a href="https://www.linkedin.com/company/agenticx-knowledge-solutions/" target="_blank" class="pdf-link" style="left:${finalLinkedinBounds.x}px;top:${finalLinkedinBounds.y}px;width:${finalLinkedinBounds.w}px;height:${finalLinkedinBounds.h}px;"></a><a href="https://www.instagram.com/agenticxknowledgesolutions" target="_blank" class="pdf-link" style="left:${finalInstaBounds.x}px;top:${finalInstaBounds.y}px;width:${finalInstaBounds.w}px;height:${finalInstaBounds.h}px;"></a></div><script>window.onload=function(){window.print();setTimeout(()=>window.close(),1000);};<\/script></body></html>`);
+      printWindow.document.close();
+    }
+    return { fileName };
+  }
+}
+
+// High resolution PNG download for active 4:5 Instagram Portrait Post (1080x1350 px)
+if ($("download")) {
+  $("download").onclick = async () => {
+    const btn = $("download");
+    const originalHtml = btn.innerHTML;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating 4:5 PNG...';
+    btn.disabled = true;
+
+    try {
+      await exportPosterAsPNG();
     } catch (err) {
-      console.error("PDF export error:", err);
-      alert("Error generating PDF: " + err.message);
-      if (document.body.contains(cloneWrapper)) {
-        document.body.removeChild(cloneWrapper);
-      }
+      console.error("Error generating poster image:", err);
+      alert("Failed to generate PNG image: " + err.message);
     } finally {
       btn.innerHTML = originalHtml;
       btn.disabled = false;
     }
   };
 }
+
+// High resolution PDF download for ONLY the active 4:5 Poster (1080x1350 px)
+if ($("print")) {
+  $("print").onclick = async () => {
+    const btn = $("print");
+    const originalHtml = btn.innerHTML;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating 4:5 PDF...';
+    btn.disabled = true;
+
+    try {
+      await exportPosterAsPDF();
+    } catch (err) {
+      console.error("PDF export error:", err);
+      alert("Error generating PDF: " + err.message);
+    } finally {
+      btn.innerHTML = originalHtml;
+      btn.disabled = false;
+    }
+  };
+}
+
+// Auto-export support for direct links (/download/<id>/) and seamless Manage-page hidden iframe exports
+(async function handleAutoExport() {
+  let params;
+  try {
+    params = new URLSearchParams(window.location.search);
+  } catch (e) {
+    return;
+  }
+  const format = (params.get("autoexport") || "").toLowerCase();
+  if (format !== "png" && format !== "pdf") return;
+
+  const isIframe = params.get("embedded") === "1" && window.parent && window.parent !== window;
+  const requestId = params.get("reqId") || null;
+
+  let overlay = null;
+  if (!isIframe) {
+    overlay = document.createElement("div");
+    overlay.style.cssText = "position:fixed;inset:0;background:rgba(5,23,53,0.78);color:#fff;z-index:99999;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;font-family:Poppins,sans-serif;text-align:center;padding:24px;";
+    overlay.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="font-size:32px;color:#38bdf8;"></i><div style="font-size:18px;font-weight:700;">Generating exact 4:5 ${format.toUpperCase()} poster...</div><div style="font-size:13px;color:#cbd5e1;">Please wait a moment while assets finish loading.</div>`;
+    document.body.appendChild(overlay);
+  }
+
+  try {
+    // Allow startup layout & photo transform code to finish first
+    await new Promise(r => setTimeout(r, 250));
+    if (format === "pdf") {
+      await exportPosterAsPDF({ notifyParent: isIframe, requestId });
+    } else {
+      await exportPosterAsPNG({ notifyParent: isIframe, requestId });
+    }
+
+    if (!isIframe && overlay) {
+      overlay.innerHTML = `<i class="fa-solid fa-circle-check" style="font-size:34px;color:#22c55e;"></i><div style="font-size:18px;font-weight:700;">Poster ${format.toUpperCase()} downloaded!</div>`;
+      setTimeout(() => {
+        if (overlay && document.body.contains(overlay)) document.body.removeChild(overlay);
+      }, 1500);
+      try {
+        params.delete("autoexport");
+        params.delete("embedded");
+        params.delete("reqId");
+        const cleanQuery = params.toString();
+        window.history.replaceState({}, "", window.location.pathname + (cleanQuery ? `?${cleanQuery}` : ""));
+      } catch (e) {}
+    }
+  } catch (err) {
+    console.error("Auto-export failed:", err);
+    if (isIframe) {
+      window.parent.postMessage({
+        type: "agenticx-export",
+        status: "error",
+        format,
+        requestId,
+        error: err?.message || "Export failed"
+      }, window.location.origin);
+    } else {
+      if (overlay && document.body.contains(overlay)) document.body.removeChild(overlay);
+      alert(`Failed to export poster ${format.toUpperCase()}: ${err.message}`);
+    }
+  }
+})();
